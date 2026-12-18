@@ -27,6 +27,8 @@ model User {
   notifyOnRefund     Boolean   @default(false)
   notifyOnProposal   Boolean   @default(false)
   notifyOnAssignment Boolean   @default(false)
+  /// Email for due-soon and overdue milestone reminders (issue #458).
+  notifyOnReminder   Boolean   @default(false)
   /// Timestamp when the account was erased via DELETE /api/users/me (#538).
   /// Non-null values cause verifyAuthToken to reject all pre-erasure JWTs.
   erasedAt           DateTime?
@@ -892,6 +894,7 @@ enum NotificationType {
   RESOLVED
   SUBMITTED
   REVISION_REQUESTED
+  MILESTONE_REMINDER
 }
 
 // ---------------------------------------------------------------------------

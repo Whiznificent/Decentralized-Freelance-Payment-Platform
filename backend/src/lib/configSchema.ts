@@ -81,6 +81,8 @@ const baseSchema = z.object({
   AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   REMINDER_HORIZON_HOURS: z.coerce.number().positive().default(48),
+  // How often the reminder sweep runs (issue #458; 0 disables it)
+  REMINDER_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).default(3_600_000),
   ARBITRATOR_ADDRESSES: z.string().default(""),
   ARBITRATOR_PANEL_CACHE_TTL_MS: z.coerce.number().int().nonnegative().default(30_000),
   INDEXER_ADMIN_ADDRESSES: z.string().default(""),

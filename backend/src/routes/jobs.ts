@@ -42,6 +42,7 @@ import {
   replaceDeliverableSchema,
   assignJobSchema,
   listJobsQuerySchema,
+  savedJobsQuerySchema,
 } from "../lib/schemas";
 import {
   createMilestoneDeliverable,
@@ -249,18 +250,55 @@ jobsRouter.get("/by-escrow/:escrowId", async (req, res, next) => {
   }
 });
 
+// What a saved-job card needs from the client and freelancer. Never the whole
+// user row, which carries the email and notification settings.
+const SAVED_JOB_USER_SELECT = { id: true, stellarAddress: true, displayName: true } as const;
+
 // GET /api/jobs/saved — the caller's bookmarks, most recently saved first.
 //
 // Returns job rows (not bookmark rows) so the client can render them with the
-// same list component it uses for `GET /api/jobs` (issue #71).
-jobsRouter.get("/saved", requireAuth, async (_req, res, next) => {
+// same list component it uses for `GET /api/jobs` (issue #71). The page is
+// capped like the job list, and the response is the same `{ data, pagination }`
+// envelope (issue #459).
+jobsRouter.get("/saved", requireAuth, async (req, res, next) => {
   try {
-    const saved = await prisma.savedJob.findMany({
-      where: { user: { stellarAddress: res.locals.stellarAddress } },
-      orderBy: { createdAt: "desc" },
-      include: { job: { include: { milestones: true, client: true, freelancer: true } } },
+    const parsed = savedJobsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new AppError(400, parsed.error.issues.map((i) => i.message).join(", "));
+    }
+    const { page, limit } = parsed.data;
+    const where = { user: { stellarAddress: res.locals.stellarAddress } };
+
+    const [saved, total] = await Promise.all([
+      prisma.savedJob.findMany({
+        where,
+        // `id` breaks ties so rows saved in the same instant never repeat across pages.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          job: {
+            include: {
+              milestones: true,
+              client: { select: SAVED_JOB_USER_SELECT },
+              freelancer: { select: SAVED_JOB_USER_SELECT },
+            },
+          },
+        },
+      }),
+      prisma.savedJob.count({ where }),
+    ]);
+
+    res.json({
+      data: saved.map((entry) => entry.job),
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+        hasMore: page * limit < total,
+      },
     });
-    res.json(saved.map((entry) => entry.job));
   } catch (err) {
     next(err);
   }

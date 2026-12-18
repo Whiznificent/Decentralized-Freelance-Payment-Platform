@@ -117,7 +117,17 @@ export default function Dashboard() {
   // The input stays responsive while the API only sees the settled value.
   const debouncedSearch = useDebounce(searchQuery, 300);
   const [savedOnly, setSavedOnly] = useState(false);
-  const { savedJobs, isSaved, toggle, pendingId, error: savedError } = useSavedJobs();
+  const {
+    savedJobs,
+    savedTotal,
+    hasMoreSaved,
+    loadMore: loadMoreSaved,
+    loadingMore: loadingMoreSaved,
+    isSaved,
+    toggle,
+    pendingId,
+    error: savedError,
+  } = useSavedJobs();
   const [jobs, setJobs] = useState<JobApi[]>([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -148,8 +158,8 @@ export default function Dashboard() {
     null,
   );
 
-  // What actually renders: the bookmark list when "Saved only" is on (it is
-  // returned complete), otherwise the paginated API list.
+  // What actually renders: the bookmark list when "Saved only" is on (paged
+  // separately, see `loadMoreSaved`), otherwise the paginated API list.
   const visibleJobs = savedOnly ? savedJobs : jobs;
 
   const load = useCallback(
@@ -685,7 +695,7 @@ export default function Dashboard() {
               checked={savedOnly}
               onChange={(e) => setSavedOnly(e.target.checked)}
             />{" "}
-            Saved only ({savedJobs.length})
+            Saved only ({savedTotal})
           </label>
         )}
       </div>
@@ -1042,6 +1052,12 @@ export default function Dashboard() {
             );
           })}
         </ul>
+      )}
+
+      {savedOnly && hasMoreSaved && (
+        <button disabled={loadingMoreSaved} onClick={() => void loadMoreSaved()}>
+          {loadingMoreSaved ? "Loading…" : "Load more"}
+        </button>
       )}
 
       {hasMore && !savedOnly && (

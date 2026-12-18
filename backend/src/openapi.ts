@@ -38,6 +38,7 @@ import {
   deliverableUploadSchema,
   createJobSchema,
   createProposalSchema,
+  savedJobsQuerySchema,
   transactionHistoryQuerySchema,
 } from "./lib/schemas";
 import { authSchema, challengeSchema, updateSchema } from "./routes/users";
@@ -1043,10 +1044,23 @@ registry.registerPath({
   method: "get",
   path: "/api/jobs/saved",
   tags: ["Jobs"],
-  summary: "Get bookmarked jobs for the authenticated user",
+  summary: "Get bookmarked jobs for the authenticated user, one page at a time",
   security: auth,
+  request: { query: savedJobsQuerySchema },
   responses: {
-    200: json(z.array(job), "Bookmarked jobs"),
+    200: json(
+      z.object({
+        data: z.array(job),
+        pagination: z.object({
+          total: z.number(),
+          page: z.number(),
+          limit: z.number(),
+          totalPages: z.number(),
+          hasMore: z.boolean(),
+        }),
+      }),
+      "A page of bookmarked jobs",
+    ),
     401: errors[401],
   },
 });

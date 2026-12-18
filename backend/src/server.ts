@@ -14,6 +14,7 @@ import { startArchiveJob } from "./lib/archiver";
 import { IndexerLeaseManager, createPrismaLeaseStore } from "./lib/indexerLease";
 import { startWebhookRetryWorker } from "./lib/webhooks";
 import { startReconciliationJob } from "./lib/reconciliation";
+import { startReminderJob, type ReminderDb } from "./lib/reminderJob";
 import {
   compareContractIds,
   describeFreshness,
@@ -147,9 +148,18 @@ async function main() {
       ? startReconciliationJob({ trigger: "scheduled" })
       : { stop: () => undefined };
 
+  // Scheduled milestone reminders (issue #458). Notifications are deduplicated
+  // by key, so replicas need no leader election. 0 disables the worker.
+  const reminders = startReminderJob({
+    db: prisma as unknown as ReminderDb,
+    horizonHours: config.REMINDER_HORIZON_HOURS,
+    intervalMs: config.REMINDER_SWEEP_INTERVAL_MS,
+  });
+
   const shutdown = createShutdownHandler({
     stopIndexer: async () => {
       cleanup.stop();
+      reminders.stop();
       webhookRetry.stop();
       reconciliation.stop();
       archive.stop();

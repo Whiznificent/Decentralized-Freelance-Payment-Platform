@@ -28,7 +28,7 @@ const h = vi.hoisted(() => ({
     update: vi.fn(),
   },
   user: { findUnique: vi.fn() },
-  savedJob: { findMany: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn() },
+  savedJob: { findMany: vi.fn(), count: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn() },
 }));
 
 vi.mock("../db", () => ({
@@ -72,6 +72,7 @@ beforeEach(() => {
     h.job.update,
     h.user.findUnique,
     h.savedJob.findMany,
+    h.savedJob.count,
     h.savedJob.upsert,
     h.savedJob.deleteMany,
   ]) {
@@ -79,6 +80,7 @@ beforeEach(() => {
   }
   h.job.findMany.mockResolvedValue([]);
   h.job.count.mockResolvedValue(0);
+  h.savedJob.count.mockResolvedValue(0);
   // `requireAuth` asks for the caller's session; the save/unsave handlers ask
   // for the caller's row. Distinguish the two by the `select` shape.
   h.user.findUnique.mockImplementation(({ select }: { select?: { sessions?: unknown } }) =>
@@ -257,18 +259,62 @@ describe("GET /api/jobs/saved", () => {
       { id: "saved_1", createdAt: new Date(), job: { id: "job_1", title: "A" } },
       { id: "saved_2", createdAt: new Date(), job: { id: "job_2", title: "B" } },
     ]);
+    h.savedJob.count.mockResolvedValue(2);
 
     const res = await getAuthed("/saved", CLIENT);
 
     expect(res.status).toBe(200);
-    expect(res.body.map((job: any) => job.id)).toEqual(["job_1", "job_2"]);
+    expect(res.body.data.map((job: any) => job.id)).toEqual(["job_1", "job_2"]);
     // Scoped to the caller, and the job comes back with its relations so the
     // dashboard can render it like any other row.
     expect(h.savedJob.findMany.mock.calls[0][0]).toMatchObject({
       where: { user: { stellarAddress: CLIENT } },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
     expect(h.savedJob.findMany.mock.calls[0][0].include.job.include.milestones).toBe(true);
+  });
+
+  it("returns pagination metadata and pages the query", async () => {
+    h.savedJob.findMany.mockResolvedValue([]);
+    h.savedJob.count.mockResolvedValue(45);
+
+    const res = await getAuthed("/saved?page=2&limit=20", CLIENT);
+
+    expect(res.status).toBe(200);
+    expect(res.body.pagination).toEqual({
+      total: 45,
+      page: 2,
+      limit: 20,
+      totalPages: 3,
+      hasMore: true,
+    });
+    expect(h.savedJob.findMany.mock.calls[0][0]).toMatchObject({ skip: 20, take: 20 });
+  });
+
+  it("uses the default page size and rejects a page size over the cap", async () => {
+    h.savedJob.findMany.mockResolvedValue([]);
+
+    const defaults = await getAuthed("/saved", CLIENT);
+    expect(defaults.body.pagination).toMatchObject({ page: 1, limit: 20, hasMore: false });
+    expect(h.savedJob.findMany.mock.calls[0][0]).toMatchObject({ skip: 0, take: 20 });
+
+    h.savedJob.findMany.mockClear();
+    const tooBig = await getAuthed("/saved?limit=101", CLIENT);
+    expect(tooBig.status).toBe(400);
+    expect((await getAuthed("/saved?page=0", CLIENT)).status).toBe(400);
+    expect(h.savedJob.findMany).not.toHaveBeenCalled();
+  });
+
+  it("selects only public user fields for the client and freelancer", async () => {
+    h.savedJob.findMany.mockResolvedValue([]);
+
+    await getAuthed("/saved", CLIENT);
+
+    const { job } = h.savedJob.findMany.mock.calls[0][0].include;
+    const publicFields = { select: { id: true, stellarAddress: true, displayName: true } };
+    expect(job.include.client).toEqual(publicFields);
+    expect(job.include.freelancer).toEqual(publicFields);
+    expect(JSON.stringify(job.include)).not.toContain("email");
   });
 
   it("lists each user's own bookmarks", async () => {

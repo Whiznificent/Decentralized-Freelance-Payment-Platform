@@ -366,6 +366,12 @@ export const listJobsQuerySchema = z.object({
 
 export const jobsQuerySchema = listJobsQuerySchema;
 
+/** `GET /api/jobs/saved` pages like the job list: bounded `limit`, 1-based `page`. */
+export const savedJobsQuerySchema = z.object({
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
+});
+
 export const transactionHistoryQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),

@@ -11,7 +11,9 @@
 //! - A panel of arbitrators is set once via `init`; every member must authorize
 //!   `init`, so the role cannot be sniped by a front-runner. Resolutions need
 //!   `threshold`-of-`panel` approvals.
-//! - The admin can upgrade the contract bytecode in place with `set_code`; the
+//! - Upgrading the bytecode is two-step and timelocked: `set_code` stages the new
+//!   WASM hash, `apply_code_upgrade` switches to it after
+//!   [`CODE_UPGRADE_TIMELOCK_SECONDS`], and `cancel_code_upgrade` drops it. The
 //!   contract address, disputes and panel are preserved.
 //! - After `init` the panel is managed by the admin alone: `add_arbitrator` and
 //!   `remove_arbitrator` change one seat at a time, and `set_panel` replaces the
@@ -50,6 +52,11 @@ use soroban_sdk::{
 const DAY_IN_LEDGERS: u32 = 17_280;
 const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
 const TTL_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
+
+/// Seconds a proposed bytecode upgrade must wait before it can be applied. Gives
+/// users time to notice it on-chain, and the admin time to cancel a mistaken or
+/// unauthorised proposal. Matches the escrow contract's timelock.
+pub const CODE_UPGRADE_TIMELOCK_SECONDS: u64 = 2 * 24 * 60 * 60;
 
 /// Longest `reason` that `raise` accepts, in bytes. The backend uses the same cap.
 pub const MAX_DISPUTE_REASON_LENGTH: u32 = 1_000;
@@ -109,6 +116,17 @@ pub enum DataKey {
     EscrowDispute(Address, u64),
     /// The only address `init` accepts as admin, set by the constructor.
     ExpectedAdmin,
+    /// A proposed bytecode upgrade and the timestamp it becomes applicable.
+    PendingCodeUpgrade,
+}
+
+/// A queued bytecode upgrade awaiting its timelock.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCodeUpgrade {
+    pub new_wasm_hash: BytesN<32>,
+    /// Unix timestamp at (or after) which the upgrade may be applied.
+    pub effective_at: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -182,6 +200,26 @@ pub struct ArbitratorRemoved {
     pub panel_size: u32,
 }
 
+/// Admin proposed a bytecode upgrade; it takes effect only after the timelock,
+/// via `apply_code_upgrade` (see `docs/EVENTS.md`).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodeUpgradeProposed {
+    #[topic]
+    pub admin: Address,
+    pub new_wasm_hash: BytesN<32>,
+    pub effective_at: u64,
+}
+
+/// Admin cancelled a pending bytecode upgrade (see `docs/EVENTS.md`).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodeUpgradeCancelled {
+    #[topic]
+    pub admin: Address,
+    pub cancelled_wasm_hash: BytesN<32>,
+}
+
 /// Admin paused dispute operations.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -244,6 +282,10 @@ pub enum DisputeError {
     ArbitratorNotFound = 16,
     InvalidShares = 17,
     InvalidReason = 18,
+    /// There is no staged bytecode upgrade to apply or cancel.
+    NoPendingCodeUpgrade = 19,
+    /// The bytecode upgrade timelock has not elapsed yet.
+    CodeUpgradeTimelockActive = 20,
 }
 
 // ---------------------------------------------------------------------------
@@ -463,25 +505,100 @@ impl DisputeContract {
         Ok(())
     }
 
-    /// Upgrade the contract to a new WASM binary. Admin only.
+    /// Step 1 of a two-step upgrade: stage new WASM bytecode. Admin only.
+    ///
+    /// Nothing changes yet. The upgrade can be applied with
+    /// [`apply_code_upgrade`] once [`CODE_UPGRADE_TIMELOCK_SECONDS`] have
+    /// passed, and cancelled any time before then with [`cancel_code_upgrade`].
+    /// Proposing again replaces any pending proposal and restarts the timelock.
     ///
     /// `new_wasm_hash` must be the hash of bytecode already installed on the
-    /// network (`stellar contract install`); the host traps if it is unknown. The
-    /// contract address and all storage (disputes, panel, votes) are kept. The
-    /// new code takes effect from the next invocation, not within this call.
+    /// network (`stellar contract install`); the host traps on apply if it is
+    /// unknown. Emits `CodeUpgradeProposed`; [`pending_code_upgrade`] reads it back.
     pub fn set_code(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), DisputeError> {
         let admin = Self::admin(&env)?;
         admin.require_auth();
+        let effective_at = env
+            .ledger()
+            .timestamp()
+            .checked_add(CODE_UPGRADE_TIMELOCK_SECONDS)
+            .ok_or(DisputeError::Overflow)?;
+        env.storage().instance().set(
+            &DataKey::PendingCodeUpgrade,
+            &PendingCodeUpgrade {
+                new_wasm_hash: new_wasm_hash.clone(),
+                effective_at,
+            },
+        );
+        Self::extend_instance(&env);
+
+        CodeUpgradeProposed {
+            admin,
+            new_wasm_hash,
+            effective_at,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Step 2 of a two-step upgrade: switch to the staged bytecode once the
+    /// timelock has elapsed. Admin only.
+    ///
+    /// The contract address and all storage (disputes, panel, votes) are kept.
+    /// The new code takes effect from the next invocation, not within this call.
+    /// Fails with `NoPendingCodeUpgrade` when nothing is staged and with
+    /// `CodeUpgradeTimelockActive` before `effective_at`.
+    pub fn apply_code_upgrade(env: Env) -> Result<(), DisputeError> {
+        let admin = Self::admin(&env)?;
+        admin.require_auth();
+        let pending: PendingCodeUpgrade = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingCodeUpgrade)
+            .ok_or(DisputeError::NoPendingCodeUpgrade)?;
+        if env.ledger().timestamp() < pending.effective_at {
+            return Err(DisputeError::CodeUpgradeTimelockActive);
+        }
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingCodeUpgrade);
         env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
+            .update_current_contract(ContractExecutable::Wasm(pending.new_wasm_hash.clone()));
         Self::extend_instance(&env);
 
         CodeUpdated {
             admin,
-            new_wasm_hash,
+            new_wasm_hash: pending.new_wasm_hash,
         }
         .publish(&env);
         Ok(())
+    }
+
+    /// Cancel a pending bytecode upgrade. Admin only.
+    pub fn cancel_code_upgrade(env: Env) -> Result<(), DisputeError> {
+        let admin = Self::admin(&env)?;
+        admin.require_auth();
+        let pending: PendingCodeUpgrade = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingCodeUpgrade)
+            .ok_or(DisputeError::NoPendingCodeUpgrade)?;
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingCodeUpgrade);
+        Self::extend_instance(&env);
+
+        CodeUpgradeCancelled {
+            admin,
+            cancelled_wasm_hash: pending.new_wasm_hash,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Read the pending bytecode upgrade, if any (view).
+    pub fn pending_code_upgrade(env: Env) -> Option<PendingCodeUpgrade> {
+        env.storage().instance().get(&DataKey::PendingCodeUpgrade)
     }
 
     /// Pause or resume dispute operations. The first arbitrator is the admin.
@@ -952,6 +1069,9 @@ impl DisputeContract {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod code_upgrade_test;
 
 #[cfg(test)]
 mod escrow_check_test;

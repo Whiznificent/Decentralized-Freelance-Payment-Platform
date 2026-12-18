@@ -121,6 +121,18 @@ export function recordCleanupDeletedRows(target: string, count: number): void {
   if (count > 0) cleanupDeletedRowsTotal.inc({ target }, count);
 }
 
+// Scheduled milestone reminder observability (issue #458)
+export const milestoneRemindersTotal = new client.Counter({
+  name: "freelance_milestone_reminders_total",
+  help: "Milestone reminders handled by the scheduled sweep, by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [register],
+});
+
+export function recordMilestoneReminder(outcome: string, count: number): void {
+  if (count > 0) milestoneRemindersTotal.inc({ outcome }, count);
+}
+
 // Reconciliation and retention observability (issues #503, #504)
 export const reconciliationLastRunTimestampSeconds = new client.Gauge({
   name: "freelance_reconciliation_last_run_timestamp_seconds",

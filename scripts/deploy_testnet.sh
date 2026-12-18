@@ -254,6 +254,12 @@ invoke_tx "configure escrow dispute bond" "$ESCROW_CONTRACT_ID" set_dispute_bond
 CFG_BOND_HASH="$LAST_TX_HASH"; CFG_BOND_LEDGER="$LAST_TX_LEDGER"
 invoke_tx "configure escrow max active disputes" "$ESCROW_CONTRACT_ID" set_max_active_disputes --limit "$MAX_ACTIVE_DISPUTES"
 CFG_LIMIT_HASH="$LAST_TX_HASH"; CFG_LIMIT_LEDGER="$LAST_TX_LEDGER"
+# Only the configured USDC and XLM SACs may back an escrow. The first listing
+# activates the allowlist, so create and fund reject every other token.
+invoke_tx "allow USDC on escrow" "$ESCROW_CONTRACT_ID" set_allowed_token --token "$USDC_CONTRACT_ID" --allowed true
+CFG_ALLOW_USDC_HASH="$LAST_TX_HASH"; CFG_ALLOW_USDC_LEDGER="$LAST_TX_LEDGER"
+invoke_tx "allow XLM on escrow" "$ESCROW_CONTRACT_ID" set_allowed_token --token "$XLM_CONTRACT_ID" --allowed true
+CFG_ALLOW_XLM_HASH="$LAST_TX_HASH"; CFG_ALLOW_XLM_LEDGER="$LAST_TX_LEDGER"
 
 echo "==> Verifying canonical asset metadata on-chain"
 normalize_scalar() {
@@ -414,7 +420,9 @@ cat > "$MANIFEST_TMP" <<JSON
       "configure": {
         "escrow_set_dispute_timeout": { "hash": "$CFG_TIMEOUT_HASH", "ledger": $CFG_TIMEOUT_LEDGER },
         "escrow_set_dispute_bond": { "hash": "$CFG_BOND_HASH", "ledger": $CFG_BOND_LEDGER },
-        "escrow_set_max_active_disputes": { "hash": "$CFG_LIMIT_HASH", "ledger": $CFG_LIMIT_LEDGER }
+        "escrow_set_max_active_disputes": { "hash": "$CFG_LIMIT_HASH", "ledger": $CFG_LIMIT_LEDGER },
+        "escrow_allow_usdc": { "hash": "$CFG_ALLOW_USDC_HASH", "ledger": $CFG_ALLOW_USDC_LEDGER },
+        "escrow_allow_xlm": { "hash": "$CFG_ALLOW_XLM_HASH", "ledger": $CFG_ALLOW_XLM_LEDGER }
       }
     },
     "evidence_status": "complete"

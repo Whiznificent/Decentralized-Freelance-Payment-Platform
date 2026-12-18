@@ -138,6 +138,33 @@ experiments only — never point a mainnet deployment at them.
    the job's asset and rejects any symbol not in the registry or without a
    configured contract id.
 
+## Escrow token allowlist
+
+The escrow contract moves exact nominal amounts, so it only supports standard
+SEP-41 tokens: in practice the Stellar Asset Contracts for USDC and native XLM.
+Rebasing, reentrant or fee-on-transfer tokens break its balance assumptions.
+
+- The admin lists tokens with `set_allowed_token(token, allowed)`. The first
+  listing activates the allowlist; from then on `create` and `fund` reject any
+  other token with `UnsupportedToken` (error `27`). Before the first listing the
+  contract accepts any token, so a deployment upgraded from an older version
+  keeps working until it is configured.
+- Delisting blocks new escrows and funding for that token only. Funds already
+  held still release, resolve and reclaim normally, and emptying the list keeps
+  enforcement on.
+- Every change emits `TokenAllowlistUpdated` (see [`EVENTS.md`](./EVENTS.md)),
+  and `is_token_allowed(token)` / `token_allowlist_active()` read the current
+  state.
+- `scripts/deploy_testnet.sh` lists the configured `USDC_CONTRACT_ID` and
+  `XLM_CONTRACT_ID` right after `init` and records both transactions in the
+  deployment manifest. A deployment that does not use that script must make the
+  same two calls before users create escrows.
+- `fund` also measures the balance the escrow received and fails with
+  `UnsupportedToken` when it differs from the amount sent.
+
+When you add an asset (below), list its contract with `set_allowed_token` before
+creating escrows in it.
+
 ## Notes
 
 - Use only well-known SACs; do not add project- or company-specific assets.

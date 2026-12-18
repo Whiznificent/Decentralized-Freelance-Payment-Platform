@@ -135,6 +135,8 @@ state machine, cross-contract calls, and the backend's role — see
 | `set_dispute_timeout(timeout_seconds)` | Admin-only; configures the timeout for future disputes, 1 second to 365 days (default: 7 days) |
 | `set_dispute_bond(bond_amount)` | Admin-only; sets the refundable dispute bond in token base units (0 disables; default 0) |
 | `set_max_active_disputes(limit)` | Admin-only; sets the per-address concurrent open-dispute limit (0 disables; default 5) |
+| `set_code(new_wasm_hash)` / `apply_code_upgrade()` / `cancel_code_upgrade()` | Admin-only, two-step bytecode upgrade: `set_code` stages the hash, `apply_code_upgrade` switches to it after a two day timelock, `cancel_code_upgrade` drops it. Read `pending_code_upgrade()` |
+| `set_allowed_token(token, allowed)` | Admin-only; lists or delists a token. The first listing activates the allowlist, after which `create` and `fund` reject unlisted tokens (`UnsupportedToken`). Read `is_token_allowed(token)` and `token_allowlist_active()` |
 | `forfeit_dispute_bond(escrow_id, recipient)` | Admin-only; forfeits a `Disputed` escrow's refundable bond to `recipient` for a frivolous dispute |
 | `create(client, freelancer, token, milestones, expiry)` | Creates an unfunded escrow and returns its id |
 | `update_milestones(escrow_id, milestones)` | Client-only milestone editing, before funding |
@@ -200,7 +202,7 @@ return an **unsigned XDR** for the client to sign, and never a key.
 | `PUT` | `/api/users/me` | ✅ | Update your own profile |
 | `GET` | `/api/jobs` | — | List jobs with status + `tag` filters and pagination. Returns `{ data, pagination: { total, page, limit, totalPages, hasMore } }` |
 | `GET` | `/api/jobs/tags` | — | The curated skill-tag taxonomy |
-| `GET` | `/api/jobs/saved` | ✅ | The caller's bookmarked jobs, newest first |
+| `GET` | `/api/jobs/saved` | ✅ | The caller's bookmarked jobs, newest first, paged with `page` and `limit` (max 100) |
 | `POST` | `/api/jobs/:id/save` | ✅ | Bookmark a job (idempotent) |
 | `DELETE` | `/api/jobs/:id/save` | ✅ | Remove a bookmark |
 | `POST` | `/api/jobs` | ✅ | Create the off-chain job record |

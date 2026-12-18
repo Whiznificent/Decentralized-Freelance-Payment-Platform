@@ -278,13 +278,16 @@ If an arbitrator's private key is leaked:
 3. Any open disputes will require approvals from the newly authorized panel.
 
 ### 4. Critical Contract Bug / Required Bytecode Upgrade
-Escrow and Dispute expose an admin-only `set_code(new_wasm_hash)` that swaps the
-contract bytecode in place. The contract address and all storage are preserved,
-so active escrows and held funds are unaffected.
-1. Pause the contract: `stellar contract invoke --id "$ESCROW_ID" --network mainnet -- pause`.
-2. Build and install the fixed Wasm: `NEW_HASH=$(stellar contract install --wasm contracts/target/wasm32v1-none/release/escrow.wasm --network mainnet)`.
-3. Invoke `set_code --new_wasm_hash "$NEW_HASH"` via the admin multisig (same for `dispute`).
-4. Verify with a read call (e.g. `get`) and the `code_updated` event, then `unpause`.
+Escrow and Dispute upgrade their bytecode in place in two timelocked steps. The
+contract address and all storage are preserved, so active escrows and held funds
+are unaffected. The admin key controls all held funds, so it must be a multisig
+account: no single signer should be able to propose, apply or cancel an upgrade.
+1. Build and install the fixed Wasm: `NEW_HASH=$(stellar contract install --wasm contracts/target/wasm32v1-none/release/escrow.wasm --network mainnet)`.
+2. Stage it with `set_code --new_wasm_hash "$NEW_HASH"` via the admin multisig (same for `dispute`). This emits `code_upgrade_proposed` with the hash and `effective_at`, and changes nothing else. Read it back with `pending_code_upgrade`. Proposing again replaces the staged hash and restarts the two day timelock.
+3. Announce the upgrade to users during the two day window. To abort, invoke `cancel_code_upgrade` (emits `code_upgrade_cancelled`).
+4. For a non-trivial upgrade, pause the contract once the window is about to close: `stellar contract invoke --id "$ESCROW_ID" --network mainnet -- pause`.
+5. After `effective_at`, invoke `apply_code_upgrade` via the multisig. Before then it fails with `CodeUpgradeTimelockActive`; with nothing staged it fails with `NoPendingCodeUpgrade`.
+6. Verify with a read call (e.g. `get`) and the `code_updated` event, then `unpause`.
 
 ---
 

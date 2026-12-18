@@ -913,20 +913,47 @@ export interface CreateJobInput {
 }
 
 /**
- * The caller's bookmarked jobs, most recently saved first (issue #71).
+ * One page of the caller's bookmarked jobs, most recently saved first
+ * (issues #71, #459).
  *
- * Returns the same shape as `fetchJobs`, so the dashboard renders a saved job
- * with the component it already uses for every other row.
+ * Returns the same shape as `fetchJobsPage`, so the dashboard renders a saved
+ * job with the component it already uses for every other row. A bare array
+ * (the pre-pagination response) is still accepted.
  */
-export async function fetchSavedJobs(token: string): Promise<JobApi[]> {
+export async function fetchSavedJobsPage(
+  token: string,
+  query: { page?: number; limit?: number } = {},
+): Promise<JobsPage> {
+  const params = new URLSearchParams();
+  if (query.page !== undefined) params.set("page", String(query.page));
+  if (query.limit !== undefined) params.set("limit", String(query.limit));
+  const qs = params.toString();
   const res = await apiFetchWithAuth(
     undefined,
-    `${API_BASE_URL}/api/jobs/saved`,
+    `${API_BASE_URL}/api/jobs/saved${qs ? `?${qs}` : ""}`,
     { headers: { Authorization: `Bearer ${token}` } },
     token,
   );
   if (!res.ok) throw await parseApiError(res, `Could not load saved jobs (HTTP ${res.status})`);
-  return (await res.json()) as JobApi[];
+  const body = (await res.json()) as JobsPage | JobApi[];
+  if (Array.isArray(body)) {
+    return {
+      data: body,
+      pagination: {
+        total: body.length,
+        page: query.page ?? 1,
+        limit: query.limit ?? body.length,
+        totalPages: body.length > 0 ? 1 : 0,
+        hasMore: false,
+      },
+    };
+  }
+  return body;
+}
+
+/** The first page of the caller's bookmarked jobs. */
+export async function fetchSavedJobs(token: string): Promise<JobApi[]> {
+  return (await fetchSavedJobsPage(token)).data;
 }
 
 /** Bookmark a job. Idempotent on the server, so a double click is harmless. */

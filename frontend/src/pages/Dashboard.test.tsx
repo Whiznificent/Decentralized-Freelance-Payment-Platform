@@ -33,6 +33,8 @@ const h = vi.hoisted(() => ({
   // The bookmark list is authenticated and loaded when a wallet connects (#71).
   authenticate: vi.fn(async () => "jwt-1"),
   fetchSavedJobs: vi.fn(async () => [] as unknown[]),
+  // The hook reads the bookmark list a page at a time (#459).
+  fetchSavedJobsPage: vi.fn(),
   saveJob: vi.fn(async () => undefined),
   unsaveJob: vi.fn(async () => undefined),
   // Fiat estimates read an external price feed (#76); this is what it returned.
@@ -59,7 +61,7 @@ vi.mock("../lib/api", () => ({
   assignFreelancer: h.assignFreelancer,
   cancelJob: h.cancelJob,
   authenticate: h.authenticate,
-  fetchSavedJobs: h.fetchSavedJobs,
+  fetchSavedJobsPage: h.fetchSavedJobsPage,
   saveJob: h.saveJob,
   unsaveJob: h.unsaveJob,
 }));
@@ -117,6 +119,15 @@ beforeEach(() => {
   h.cancelJob.mockReset();
   h.fetchSavedJobs.mockReset();
   h.fetchSavedJobs.mockResolvedValue([]);
+  // By default the whole bookmark list is one page, as `fetchSavedJobs` returns it.
+  h.fetchSavedJobsPage.mockReset();
+  h.fetchSavedJobsPage.mockImplementation(async () => {
+    const data = (await h.fetchSavedJobs()) as JobApi[];
+    return {
+      data,
+      pagination: { total: data.length, page: 1, limit: 20, totalPages: 1, hasMore: false },
+    };
+  });
   h.saveJob.mockClear();
   h.unsaveJob.mockClear();
   h.wallet.publicKey = null;
@@ -326,6 +337,33 @@ describe("Dashboard job list", () => {
     // The bookmark list replaces the paginated one rather than merging with it.
     expect(await screen.findByText("Bookmarked job")).toBeTruthy();
     expect(screen.queryByText("Landing page redesign")).toBeNull();
+  });
+
+  it("loads more saved jobs without repeating the ones already shown", async () => {
+    h.wallet.publicKey = CLIENT;
+    h.fetchJobs.mockResolvedValue([job()]);
+    const first = job({ id: "job-8", title: "First saved", escrowId: 8 });
+    const second = job({ id: "job-9", title: "Second saved", escrowId: 9 });
+    h.fetchSavedJobsPage
+      .mockResolvedValueOnce({
+        data: [first],
+        pagination: { total: 2, page: 1, limit: 1, totalPages: 2, hasMore: true },
+      })
+      .mockResolvedValueOnce({
+        data: [first, second],
+        pagination: { total: 2, page: 2, limit: 1, totalPages: 2, hasMore: false },
+      });
+    render(<Dashboard />);
+    await screen.findByText("Landing page redesign");
+
+    fireEvent.click(screen.getByLabelText(/Saved only/));
+    expect(await screen.findByText("First saved")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+
+    expect(await screen.findByText("Second saved")).toBeTruthy();
+    expect(screen.getAllByText("First saved")).toHaveLength(1);
+    expect(h.fetchSavedJobsPage.mock.calls[1][1]).toEqual({ page: 2 });
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it("shows an empty state for a wallet with no bookmarks", async () => {

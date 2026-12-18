@@ -409,15 +409,14 @@ usersRouter.get("/:address/transactions", async (req, res, next) => {
 
 // GET /api/users/:address/reminders
 //
-// The in-app half of issue #74: the milestones on the address's open jobs whose
-// deadline has passed or is inside the horizon (`?withinHours=`, default from
-// `REMINDER_HORIZON_HOURS`). Derived on read rather than stored, so a reminder
-// cannot go stale and a released milestone stops reminding immediately.
+// The milestones on the address's open jobs whose deadline has passed or is
+// inside the horizon (`?withinHours=`, default from `REMINDER_HORIZON_HOURS`).
+// Derived on read rather than stored, so a reminder cannot go stale and a
+// released milestone stops reminding immediately.
 //
-// Reminder email delivery is not wired yet (transactional emails use the
-// verified `User.email` + opt-in preferences via lib/notifications.ts), so this
-// endpoint is the only channel; `/api/users/:address/reminders` is where a
-// reminder mailer would read from (see lib/reminders.ts).
+// This is the live view only. The scheduled sweep in lib/reminderJob.ts is what
+// records a notification, and emails opted-in users with a verified address,
+// for the same milestones (issue #458).
 usersRouter.get("/:address/reminders", async (req, res, next) => {
   try {
     const address = req.params.address;
@@ -540,6 +539,7 @@ usersRouter.get("/me/export", requireAuth, async (_req, res, next) => {
         notifyOnRefund: user.notifyOnRefund,
         notifyOnProposal: user.notifyOnProposal,
         notifyOnAssignment: user.notifyOnAssignment,
+        notifyOnReminder: user.notifyOnReminder,
         createdAt: user.createdAt,
       },
       jobs: {
@@ -599,6 +599,7 @@ usersRouter.delete("/me", requireAuth, async (_req, res, next) => {
           notifyOnRefund: false,
           notifyOnProposal: false,
           notifyOnAssignment: false,
+          notifyOnReminder: false,
         },
       });
 
@@ -720,6 +721,7 @@ export const updateSchema = z.object({
   notifyOnRefund: z.boolean().optional(),
   notifyOnProposal: z.boolean().optional(),
   notifyOnAssignment: z.boolean().optional(),
+  notifyOnReminder: z.boolean().optional(),
 });
 
 usersRouter.put("/me", requireAuth, validate(updateSchema), async (req, res, next) => {
@@ -778,6 +780,7 @@ usersRouter.put("/me", requireAuth, validate(updateSchema), async (req, res, nex
           notifyOnRefund: false,
           notifyOnProposal: false,
           notifyOnAssignment: false,
+          notifyOnReminder: false,
           emailVerifiedAt: null, // Reset verification when email changes
         });
       }

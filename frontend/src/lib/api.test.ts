@@ -15,6 +15,7 @@ import {
   fetchReceipt,
   fetchReminders,
   fetchSavedJobs,
+  fetchSavedJobsPage,
   fetchTransactions,
   fetchUnreadCounts,
   fetchUserJobs,
@@ -522,6 +523,21 @@ describe("bookmarks", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/api/jobs/saved");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer jwt-1");
+  });
+
+  it("reads a page of saved jobs with its pagination metadata", async () => {
+    const pagination = { total: 41, page: 2, limit: 20, totalPages: 3, hasMore: true };
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ data: [{ id: "job-21" }], pagination }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchSavedJobsPage("jwt-1", { page: 2, limit: 20 });
+
+    expect(result.pagination).toEqual(pagination);
+    expect(result.data[0].id).toBe("job-21");
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toContain("/api/jobs/saved?page=2&limit=20");
   });
 
   it("POSTs a bookmark", async () => {

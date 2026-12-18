@@ -162,6 +162,8 @@ Details of the dispute panel and timelock are in
 | escrow | `set_dispute_timeout(timeout_seconds)` | admin-only; sets the timeout (1 second to 365 days) used by future disputes |
 | escrow | `set_dispute_bond(bond_amount)` | admin-only; refundable bond in token base units (0 disables, default 0) |
 | escrow | `set_max_active_disputes(limit)` | admin-only; per-address concurrent open-dispute limit (0 disables, default 5) |
+| escrow, dispute | `set_code(new_wasm_hash)` / `apply_code_upgrade()` / `cancel_code_upgrade()` | admin-only; two-step upgrade, `apply_code_upgrade` is allowed two days after `set_code` |
+| escrow | `set_allowed_token(token, allowed)` | admin-only; token allowlist, enforced by `create` and `fund` once the first token is listed |
 | escrow | `forfeit_dispute_bond(escrow_id, recipient)` | admin-only; forfeits a `Disputed` escrow's bond to `recipient` (frivolous dispute) |
 | escrow | `create(client, freelancer, token, milestones, expiry)` | validates amounts/expiry; returns id |
 | escrow | `update_milestones(escrow_id, milestones)` | client-only, while still `Created` (before funding); re-validates and recomputes the total |

@@ -19,7 +19,13 @@
 //! - `resolve` is callable only by the dispute contract registered in `init`.
 //! - Rotating the dispute contract is two-step and timelocked: `set_dispute_contract`
 //!   proposes, `apply_dispute_contract` applies after the timelock.
-//! - The admin can upgrade the contract bytecode in place with `set_code`; the
+//! - Once the admin allowlists a token with `set_allowed_token`, `create` and
+//!   `fund` accept only listed tokens. Only standard SEP-41 / Stellar Asset
+//!   Contract tokens belong on the list: `fund` also rejects a fee-on-transfer
+//!   token by checking the balance it received.
+//! - Upgrading the bytecode is two-step and timelocked: `set_code` stages the new
+//!   WASM hash, `apply_code_upgrade` switches to it after
+//!   [`CODE_UPGRADE_TIMELOCK_SECONDS`], and `cancel_code_upgrade` drops it. The
 //!   contract address and all storage (escrows, balances held) are preserved.
 //! - Persistent and instance storage entries are TTL-extended on every mutation
 //!   and on reads, so live escrows do not fall out of the ledger.
@@ -73,6 +79,10 @@ const STRKEY_LEN: u32 = 56;
 /// Seconds a proposed dispute-contract rotation must wait before it can be
 /// applied. Gives participants notice to inspect the new contract or exit.
 pub const DISPUTE_CONTRACT_TIMELOCK_SECONDS: u64 = 2 * 24 * 60 * 60;
+/// Seconds a proposed bytecode upgrade must wait before it can be applied. Gives
+/// users time to notice it on-chain, pause activity or exit, and gives the admin
+/// time to cancel a mistaken or unauthorised proposal.
+pub const CODE_UPGRADE_TIMELOCK_SECONDS: u64 = 2 * 24 * 60 * 60;
 /// Default anti-griefing bond withheld from the dispute initiator (0 = off).
 pub const DEFAULT_DISPUTE_BOND: i128 = 0;
 /// Default maximum number of concurrently open disputes per address
@@ -108,6 +118,13 @@ pub enum DataKey {
     DisputeBond(u64),
     /// The only address `init` accepts as admin, set by the constructor.
     ExpectedAdmin,
+    /// Set once the admin has allowlisted a token. From then on `create` and
+    /// `fund` accept only allowlisted tokens (see `set_allowed_token`).
+    TokenAllowlistActive,
+    /// Whether a token address is on the allowlist.
+    AllowedToken(Address),
+    /// A proposed bytecode upgrade and the timestamp it becomes applicable.
+    PendingCodeUpgrade,
     /// Amount of a milestone returned to the client, by (escrow id, index).
     MilestoneRefund(u64, u32),
 }
@@ -118,6 +135,15 @@ pub enum DataKey {
 pub struct PendingDisputeContract {
     pub new_contract: Address,
     /// Unix timestamp at (or after) which the rotation may be applied.
+    pub effective_at: u64,
+}
+
+/// A queued bytecode upgrade awaiting its timelock.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCodeUpgrade {
+    pub new_wasm_hash: BytesN<32>,
+    /// Unix timestamp at (or after) which the upgrade may be applied.
     pub effective_at: u64,
 }
 
@@ -328,6 +354,37 @@ pub struct DisputeTimeoutUpdated {
     pub new_timeout: u64,
 }
 
+/// Admin added a token to, or removed it from, the escrow token allowlist
+/// (see `docs/EVENTS.md`). Emitted only when the listing actually changes.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenAllowlistUpdated {
+    #[topic]
+    pub admin: Address,
+    pub token: Address,
+    pub allowed: bool,
+}
+
+/// Admin proposed a bytecode upgrade; it takes effect only after the timelock,
+/// via `apply_code_upgrade` (see `docs/EVENTS.md`).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodeUpgradeProposed {
+    #[topic]
+    pub admin: Address,
+    pub new_wasm_hash: BytesN<32>,
+    pub effective_at: u64,
+}
+
+/// Admin cancelled a pending bytecode upgrade (see `docs/EVENTS.md`).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodeUpgradeCancelled {
+    #[topic]
+    pub admin: Address,
+    pub cancelled_wasm_hash: BytesN<32>,
+}
+
 /// Admin paused escrow operations.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -485,6 +542,68 @@ impl EscrowContract {
         Ok(())
     }
 
+    /// Add a token to, or remove it from, the escrow token allowlist. Admin only.
+    ///
+    /// The allowlist starts inactive, so a deployment upgraded from an earlier
+    /// version keeps accepting tokens until the admin configures it. The first
+    /// call that allows a token activates it; from then on `create` and `fund`
+    /// return `UnsupportedToken` for any token that is not listed. It stays
+    /// active when the last token is removed, so emptying the list blocks new
+    /// escrows instead of reopening them. Funds already held are unaffected:
+    /// release, resolve and reclaim never consult the allowlist.
+    ///
+    /// Only standard SEP-41 tokens (in practice Stellar Asset Contracts such as
+    /// USDC and native XLM) belong on the list. The escrow moves exact nominal
+    /// amounts, so rebasing, reentrant or otherwise non-standard tokens must
+    /// stay off it; `fund` also measures the balance change and rejects a
+    /// fee-on-transfer token. The token must be a contract address other than
+    /// this contract, otherwise `UnsupportedToken`.
+    pub fn set_allowed_token(env: Env, token: Address, allowed: bool) -> Result<(), EscrowError> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(EscrowError::NotInitialized)?;
+        admin.require_auth();
+        if token == env.current_contract_address() || !Self::is_contract_address(&env, &token) {
+            return Err(EscrowError::UnsupportedToken);
+        }
+        let key = DataKey::AllowedToken(token.clone());
+        let was_allowed: bool = env.storage().instance().get(&key).unwrap_or(false);
+        if allowed {
+            env.storage().instance().set(&key, &true);
+            env.storage()
+                .instance()
+                .set(&DataKey::TokenAllowlistActive, &true);
+        } else {
+            env.storage().instance().remove(&key);
+        }
+        Self::extend_instance(&env);
+        if was_allowed != allowed {
+            TokenAllowlistUpdated {
+                admin,
+                token,
+                allowed,
+            }
+            .publish(&env);
+        }
+        Ok(())
+    }
+
+    /// Whether `create` and `fund` currently accept `token`: true for a listed
+    /// token, and for every token while the allowlist is still inactive.
+    pub fn is_token_allowed(env: Env, token: Address) -> bool {
+        Self::token_is_accepted(&env, &token)
+    }
+
+    /// Whether the token allowlist is enforced (see [`set_allowed_token`]).
+    pub fn token_allowlist_active(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::TokenAllowlistActive)
+            .unwrap_or(false)
+    }
+
     /// Forfeit the dispute bond of a `Disputed` escrow to `recipient` (admin
     /// only). Used when a dispute is deemed frivolous: the bond is distributed
     /// instead of refunded, and the later resolve/timeout still decrements the
@@ -630,13 +749,17 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Upgrade the contract to a new WASM binary. Admin only.
+    /// Step 1 of a two-step upgrade: stage new WASM bytecode. Admin only.
+    ///
+    /// Nothing changes yet. The upgrade can be applied with
+    /// [`apply_code_upgrade`] once [`CODE_UPGRADE_TIMELOCK_SECONDS`] have
+    /// passed, and cancelled any time before then with [`cancel_code_upgrade`].
+    /// Proposing again replaces any pending proposal and restarts the timelock.
     ///
     /// `new_wasm_hash` must be the hash of bytecode already installed on the
-    /// network (`stellar contract install`); the host traps if it is unknown. The
-    /// contract address, instance and persistent storage are kept, so active
-    /// escrows and the funds they hold survive the upgrade. The new code takes
-    /// effect from the next invocation, not within this call.
+    /// network (`stellar contract install`); the host traps on apply if it is
+    /// unknown. Emits `CodeUpgradeProposed` with the hash and the time it
+    /// becomes applicable, and [`pending_code_upgrade`] reads it back.
     ///
     /// The admin should be a multisig account: this entry point controls all
     /// held funds. Pausing first (`pause`) is advisable for a non-trivial upgrade.
@@ -647,16 +770,96 @@ impl EscrowContract {
             .get(&DataKey::Admin)
             .ok_or(EscrowError::NotInitialized)?;
         admin.require_auth();
+        let effective_at = env
+            .ledger()
+            .timestamp()
+            .checked_add(CODE_UPGRADE_TIMELOCK_SECONDS)
+            .ok_or(EscrowError::Overflow)?;
+        env.storage().instance().set(
+            &DataKey::PendingCodeUpgrade,
+            &PendingCodeUpgrade {
+                new_wasm_hash: new_wasm_hash.clone(),
+                effective_at,
+            },
+        );
+        Self::extend_instance(&env);
+
+        CodeUpgradeProposed {
+            admin,
+            new_wasm_hash,
+            effective_at,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Step 2 of a two-step upgrade: switch to the staged bytecode once the
+    /// timelock has elapsed. Admin only.
+    ///
+    /// The contract address, instance and persistent storage are kept, so active
+    /// escrows and the funds they hold survive the upgrade. The new code takes
+    /// effect from the next invocation, not within this call. Fails with
+    /// `NoPendingCodeUpgrade` when nothing is staged and with
+    /// `CodeUpgradeTimelockActive` before `effective_at`.
+    pub fn apply_code_upgrade(env: Env) -> Result<(), EscrowError> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(EscrowError::NotInitialized)?;
+        admin.require_auth();
+        let pending: PendingCodeUpgrade = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingCodeUpgrade)
+            .ok_or(EscrowError::NoPendingCodeUpgrade)?;
+        if env.ledger().timestamp() < pending.effective_at {
+            return Err(EscrowError::CodeUpgradeTimelockActive);
+        }
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingCodeUpgrade);
         env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
+            .update_current_contract(ContractExecutable::Wasm(pending.new_wasm_hash.clone()));
         Self::extend_instance(&env);
 
         CodeUpdated {
             admin,
-            new_wasm_hash,
+            new_wasm_hash: pending.new_wasm_hash,
         }
         .publish(&env);
         Ok(())
+    }
+
+    /// Cancel a pending bytecode upgrade. Admin only.
+    pub fn cancel_code_upgrade(env: Env) -> Result<(), EscrowError> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(EscrowError::NotInitialized)?;
+        admin.require_auth();
+        let pending: PendingCodeUpgrade = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingCodeUpgrade)
+            .ok_or(EscrowError::NoPendingCodeUpgrade)?;
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingCodeUpgrade);
+        Self::extend_instance(&env);
+
+        CodeUpgradeCancelled {
+            admin,
+            cancelled_wasm_hash: pending.new_wasm_hash,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Read the pending bytecode upgrade, if any (view).
+    pub fn pending_code_upgrade(env: Env) -> Option<PendingCodeUpgrade> {
+        env.storage().instance().get(&DataKey::PendingCodeUpgrade)
     }
 
     /// Pause or resume escrow operations. Admin only.
@@ -719,6 +922,9 @@ impl EscrowContract {
     ) -> Result<u64, EscrowError> {
         Self::require_not_paused(&env)?;
         client.require_auth();
+        if !Self::token_is_accepted(&env, &token) {
+            return Err(EscrowError::UnsupportedToken);
+        }
 
         if milestones.is_empty() {
             return Err(EscrowError::InvalidMilestones);
@@ -878,6 +1084,10 @@ impl EscrowContract {
         }
         if env.ledger().timestamp() >= escrow.expiry {
             return Err(EscrowError::InvalidExpiry);
+        }
+        // A token removed from the allowlist after `create` cannot be funded.
+        if !Self::token_is_accepted(&env, &escrow.token) {
+            return Err(EscrowError::UnsupportedToken);
         }
 
         // Effects before interaction.
@@ -1534,6 +1744,32 @@ impl EscrowContract {
     /// Reject dispute-contract addresses that could never authorise `resolve`
     /// (accounts, the zero contract address) or that are privileged/self
     /// addresses (the admin, this escrow contract).
+    /// Whether `address` is a non-zero contract address (its strkey starts with 'C').
+    fn is_contract_address(env: &Env, address: &Address) -> bool {
+        let strkey = address.to_string();
+        if strkey.len() != STRKEY_LEN {
+            return false;
+        }
+        let mut buf = [0u8; STRKEY_LEN as usize];
+        strkey.copy_into_slice(&mut buf);
+        buf[0] == b'C' && *address != Address::from_str(env, ZERO_CONTRACT_STRKEY)
+    }
+
+    /// Whether the token allowlist lets `token` through (always, while inactive).
+    fn token_is_accepted(env: &Env, token: &Address) -> bool {
+        let active: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::TokenAllowlistActive)
+            .unwrap_or(false);
+        !active
+            || env
+                .storage()
+                .instance()
+                .get(&DataKey::AllowedToken(token.clone()))
+                .unwrap_or(false)
+    }
+
     fn validate_dispute_contract(
         env: &Env,
         admin: &Address,
@@ -1799,6 +2035,12 @@ pub fn validate_resolution_split(
 
 #[cfg(test)]
 mod hardening_test;
+
+#[cfg(test)]
+mod token_allowlist_test;
+
+#[cfg(test)]
+mod code_upgrade_test;
 
 #[cfg(test)]
 mod admin_events_test;

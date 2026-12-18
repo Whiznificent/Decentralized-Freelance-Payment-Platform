@@ -15,12 +15,14 @@
  *   escrow     — created, funded, milestones_updated, milestone_released,
  *                milestone_reclaimed, cancelled, dispute_opened, resolved,
  *                refunded, dispute_bond_updated, dispute_limit_updated,
- *                dispute_bond_refunded, dispute_bond_forfeited,
+ *                token_allowlist_updated, dispute_bond_refunded, dispute_bond_forfeited,
  *                dispute_contract_updated, dispute_contract_proposed,
- *                dispute_contract_cancelled, code_updated (chain history/
+ *                dispute_contract_cancelled, code_updated,
+ *                code_upgrade_proposed, code_upgrade_cancelled (chain history/
  *                config audit; no job state update where not applicable)
  *   dispute    — raised, approved, dispute_resolved, threshold_updated,
- *                arbitrator_added, arbitrator_removed, code_updated
+ *                arbitrator_added, arbitrator_removed, code_updated,
+ *                code_upgrade_proposed, code_upgrade_cancelled
  *   reputation — rated
  *
  * Most events carry their `escrow_id` in `topic[1]`; exceptions are
@@ -849,9 +851,12 @@ export const EVENT_TOPIC_FIELDS: Record<string, string[]> = {
   arbitrator_added: ["admin"],
   arbitrator_removed: ["admin"],
   code_updated: ["admin"],
+  code_upgrade_proposed: ["admin"],
+  code_upgrade_cancelled: ["admin"],
   dispute_bond_updated: ["admin"],
   dispute_limit_updated: ["admin"],
   dispute_timeout_updated: ["admin"],
+  token_allowlist_updated: ["admin"],
   dispute_contract_updated: ["admin"],
   dispute_contract_proposed: ["admin"],
   dispute_contract_cancelled: ["admin"],
@@ -1070,12 +1075,15 @@ export const CONFIG_AUDIT_EVENTS = new Set([
   "arbitrator_added",
   "arbitrator_removed",
   "code_updated",
+  "code_upgrade_proposed",
+  "code_upgrade_cancelled",
   "dispute_contract_updated",
   "dispute_contract_proposed",
   "dispute_contract_cancelled",
   "dispute_bond_updated",
   "dispute_limit_updated",
   "dispute_timeout_updated",
+  "token_allowlist_updated",
   "escrow_contract_proposed",
   "escrow_contract_updated",
   "escrow_contract_cancelled",
